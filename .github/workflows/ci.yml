@@ -146,6 +146,10 @@ jobs:
           kubectl describe pods || true
           kubectl get events -A --sort-by=.lastTimestamp || true
           kubectl logs deployment/postgres --all-containers --tail=100 || true
-          kubectl logs deployment/logp-service --all-containers --tail=100 || true
-          kubectl logs deployment/logp-service --all-containers --previous --tail=100 || true
+          # Deployment может выбрать старый Ready pod и скрыть ошибку нового CrashLoop-pod.
+          for POD in $(kubectl get pods -l app=logp -o name); do
+            echo "Logs: $POD"
+            kubectl logs "$POD" --all-containers --tail=100 || true
+            kubectl logs "$POD" --all-containers --previous --tail=100 || true
+          done
           kubectl get ingress -A || true

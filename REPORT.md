@@ -4,12 +4,13 @@
 
 | Пункт | Доказательство |
 |---|---|
-| Платформа kind + MLflow + Traefik | [`platform/up.sh`](platform/up.sh), [`platform/mlflow.yaml`](platform/mlflow.yaml), [`platform/ingress.yaml`](platform/ingress.yaml), [терминал](docs/screens/hw3-terminal-health.png) |
-| Две версии обучающих данных в DVC | [коммит v1 `c6a94af`](https://github.com/SuperStas22/mlpro/commit/c6a94af), [коммит v2 `8723668`](https://github.com/SuperStas22/mlpro/commit/8723668), [`data/logP-14000.csv.dvc`](data/logP-14000.csv.dvc), [MD5 v1](docs/screens/hw3-data-md5-v1.jpg), [MD5 v2](docs/screens/hw3-data-md5-v2.jpg) |
-| Обучение, эксперименты и MAE-гейт | [`src/logp/train.py`](src/logp/train.py), [коммит `3e5c815`](https://github.com/SuperStas22/mlpro/commit/3e5c815), [прогоны MLflow](docs/screens/hw3-mlflow-runs.jpg) |
-| Загрузка `champion` из Registry | [`src/logp/model_store.py`](src/logp/model_store.py), [`tests/test_model_store.py`](tests/test_model_store.py), [Registry](docs/screens/hw3-model-registry.jpg) |
-| CI/CD в локальный kind | [финальный зелёный run `44935762441`](https://github.com/SuperStas22/mlpro/actions/runs/44935762441), [runner](docs/screens/hw3-runner.png), [скриншот CI](docs/screens/hw3-ci-success.png), [workflow](.github/workflows/ci.yml) |
-| HPA и три нагрузочных прогона | [`k8s/hpa.yaml`](k8s/hpa.yaml), [`docs/hpa-results.md`](docs/hpa-results.md) |
+| kind, MLflow и Ingress | [`platform/up.sh`](platform/up.sh), [вывод pods/ingress](#1-локальная-mlops-платформа), [MLflow runs](docs/screens/hw3-mlflow-runs.jpg) |
+| DVC v1/v2 | [`data/logP-14000.csv.dvc`](data/logP-14000.csv.dvc), [сырые команды](#2-версионирование-данных-в-dvc), [два `data_md5`](docs/screens/hw3-data-md5-v2.jpg) |
+| Общий holdout и MAE-гейт | [`src/logp/train.py`](src/logp/train.py), [`tests/test_train.py`](tests/test_train.py), [`estimate_gate_min_gain.py`](scripts/estimate_gate_min_gain.py) |
+| Registry и сервис | [`src/logp/model_store.py`](src/logp/model_store.py), [aliases](docs/screens/hw3-model-registry.jpg), [health](#4-использование-registry-в-сервисе) |
+| CI/CD на self-hosted runner | [зелёный run `44936262858`](https://github.com/SuperStas22/mlpro/actions/runs/44936262858), [runner](docs/screens/hw3-runner.png) |
+| HPA и нагрузка | [`k8s/hpa.yaml`](k8s/hpa.yaml), [`docs/hpa-results.md`](docs/hpa-results.md), [сырой повтор](#7-hpa-и-нагрузка) |
+| Три поломки | [alias](https://github.com/SuperStas22/mlpro/actions/runs/44932311470), [cluster](https://github.com/SuperStas22/mlpro/actions/runs/44932921787), [Ingress](https://github.com/SuperStas22/mlpro/actions/runs/44934594896) |
 
 ### 1. Локальная MLOps-платформа
 
@@ -18,6 +19,34 @@
 MLflow запущен с отдельным backend store и artifact store на PVC. Доступ из приложения внутри Kubernetes идёт напрямую через Service `http://mlflow.mlops:5000`, без внешнего Ingress.
 
 ![Health сервиса и две реплики в kind](docs/screens/hw3-terminal-health.png)
+
+```text
+$ kubectl get pods,ingress -A
+NAMESPACE      NAME                                      READY  STATUS   RESTARTS
+default        pod/logp-service-7497d94494-8v926         1/1    Running  0
+default        pod/logp-service-7497d94494-9n26f         1/1    Running  0
+default        pod/logp-service-7497d94494-b7tx7         1/1    Running  2 (4d20h ago)
+default        pod/logp-service-7497d94494-mtcdt         1/1    Running  0
+default        pod/logp-service-7497d94494-psxhn         1/1    Running  0
+default        pod/logp-service-7497d94494-scxws         1/1    Running  0
+default        pod/postgres-777995c94b-4nc8f             1/1    Running  2 (4d20h ago)
+kube-system    pod/coredns-559f6c778d-252c6              1/1    Running  2 (4d20h ago)
+kube-system    pod/coredns-559f6c778d-s9r9k              1/1    Running  2 (4d20h ago)
+kube-system    pod/etcd-logp-control-plane               1/1    Running  1 (4d20h ago)
+kube-system    pod/kindnet-jnpq5                         1/1    Running  2 (4d20h ago)
+kube-system    pod/kube-apiserver-logp-control-plane     1/1    Running  1 (4d20h ago)
+kube-system    pod/kube-controller-manager-logp-control-plane 1/1 Running 2 (4d20h ago)
+kube-system    pod/kube-proxy-mvwrw                      1/1    Running  2 (4d20h ago)
+kube-system    pod/kube-scheduler-logp-control-plane     1/1    Running  2 (4d20h ago)
+kube-system    pod/metrics-server-995d47bd7-6r8k4        1/1    Running  3 (4d20h ago)
+local-path-storage pod/local-path-provisioner-75f7fc7dc5-jkcbc 1/1 Running 3 (4d20h ago)
+mlops          pod/mlflow-8577f46949-kfcl8               1/1    Running  2 (4d20h ago)
+traefik        pod/traefik-6d9c545874-htjcd              1/1    Running  2 (4d20h ago)
+
+NAMESPACE  NAME                   CLASS    HOSTS               PORTS
+default    ingress/logp-service   traefik  logp.localhost      80
+mlops      ingress/mlflow         traefik  mlflow.localhost    80
+```
 
 ### 2. Версионирование данных в DVC
 
@@ -34,17 +63,37 @@ MLflow запущен с отдельным backend store и artifact store на
 
 ![MLflow run на DVC v2](docs/screens/hw3-data-md5-v2.jpg)
 
+Сырые выводы DVC:
+
+```text
+$ uv run dvc push
+Everything is up to date.
+
+$ uv run dvc diff c6a94af 8723668
+Modified:
+    data/logP-14000.csv
+
+files summary: 1 modified
+
+$ git -C ../HW1-dvc-check log -1 --oneline
+8723668 Add: remove incomplete rows from training data
+$ uv run --directory ../HW1-dvc-check dvc pull
+Everything is up to date.
+$ md5sum ../HW1-dvc-check/data/logP-14000.csv
+281ffae6e4e238e181d19c49b8410db1  ../HW1-dvc-check/data/logP-14000.csv
+```
+
 ### 3. Эксперименты и регистрация моделей
 
 `python -m logp.train` проверяет контракт данных, делает детерминированный split с `random_state=42`, обучает sklearn Pipeline и записывает в эксперимент `logp-training`:
 
-- параметры модели, seed, путь и MD5 данных;
-- метрики MAE, RMSE и R²;
-- паспорт `metadata.json`;
-- график `prediction_vs_actual.png`;
-- сериализованную модель в `logp-model` Model Registry.
+- параметры модели, seed, путь и MD5 данных
+- метрики MAE, RMSE и R²
+- паспорт `metadata.json`
+- график `prediction_vs_actual.png`
+- сериализованную модель в `logp-model` Model Registry
 
-Проведены четыре запуска:
+Проведены пять запусков:
 
 | Версия Registry | Данные | `max_iter` | MAE | Результат гейта |
 |---|---|---:|---:|---|
@@ -52,8 +101,21 @@ MLflow запущен с отдельным backend store и artifact store на
 | v2 | DVC v2 | 20 | 0,7369 | не продвинута |
 | v3 | DVC v2 | 500 | 0,4337 | новый `champion` |
 | v4 | DVC v1 | 20 | 0,7286 | не продвинута, `challenger` |
+| v5 | DVC v2 | 300 | 0,4601 | общий holdout с v3, не продвинута |
 
-Каждая новая версия получает алиас `challenger`. Алиас `champion` переносится только если новая MAE меньше прежней хотя бы на `GATE_MIN_GAIN=0.01`. Запас 0,01 выбран, чтобы не выкатывать модель из-за шума разбиения и улучшения в тысячных: для logP это малая, но уже различимая доля ошибки относительно MAE около 0,45. Решение сохраняется в тегах запуска `gate.promoted` и `gate.champion_before`. В финальном состоянии `champion` указывает на v3, `challenger` — на v4.
+В старой реализации MAE кандидата сравнивалась с метрикой из run champion, поэтому при смене DVC-версии holdout отличался. Теперь код сначала разрешает alias в номер champion, загружает `models:/logp-model/<version>` и прогоняет champion и кандидата по одному `x_test/y_test` текущего запуска. В MLflow пишутся `champion_mae_same_holdout`, `mae_gain_vs_champion` и тег `gate.holdout`.
+
+Порог измерен скриптом `scripts/estimate_gate_min_gain.py`: меняется только seed разбиения, а модель и её seed фиксированы. Диапазон пяти MAE равен `0.013098`, поэтому он округлён вверх до шага 0.005: `GATE_MIN_GAIN=0.015`.
+
+```json
+{"data_md5":"281ffae6e4e238e181d19c49b8410db1","max_iter":500,"model_seed":42,"split_seeds":[40,41,42,43,44],"mae":[0.432875,0.441587,0.433695,0.445973,0.441751],"mean":0.439176,"population_std":0.005067,"range":0.013098,"recommended_min_gain":0.015}
+```
+
+Реальный run исправленного гейта зарегистрировал v5 как `challenger`, но оставил v3 в `champion`:
+
+```json
+{"run_id":"8664c03231fa4bff9e90230249e1a9ce","version":"5","mae":0.4601,"data_md5":"281ffae6e4e238e181d19c49b8410db1","champion_before":"3","champion_mae_same_holdout":0.43369492861237885,"min_gain":0.015,"promoted":false}
+```
 
 ![Прогоны эксперимента logp-training](docs/screens/hw3-mlflow-runs.jpg)
 
@@ -61,15 +123,20 @@ MLflow запущен с отдельным backend store и artifact store на
 
 ### 4. Использование Registry в сервисе
 
-В Kubernetes заданы `MODEL_NAME=logp-model`, `MODEL_ALIAS=champion` и адрес MLflow. При старте `model_store.py` сначала разрешает алиас в конкретную Model Version, а затем загружает модель и паспорт по зафиксированным номеру версии и `run_id`. Поэтому перемещение алиаса во время загрузки не может смешать модель одной версии с метаданными другой.
+В Kubernetes заданы `MODEL_NAME=logp-model`, `MODEL_ALIAS=champion` и адрес MLflow. При старте `model_store.py` сначала разрешает алиас в конкретную Model Version, а затем загружает модель и паспорт по зафиксированным номеру версии и `run_id`. Поэтому перемещение алиаса во время загрузки не может смешать модель одной версии с метаданными другой
 
-Endpoint `/health` показывает фактически загруженную версию, например `logp-model-v3`. Перемещение алиаса само по себе не меняет уже работающий процесс: для применения новой версии выполняется rollout deployment. При автономном запуске без `MODEL_NAME` сохранён fallback на локальный joblib из ДЗ 1.
+Endpoint `/health` показывает фактически загруженную версию, например `logp-model-v3`. Перемещение алиаса само по себе не меняет уже работающий процесс: для применения новой версии выполняется rollout deployment. При автономном запуске без `MODEL_NAME` сохранён fallback на локальный joblib из ДЗ 1
 
-Тесты `tests/test_model_store.py` проверяют разрешение алиаса, загрузку конкретной версии и локальный fallback.
+Тесты `tests/test_model_store.py` проверяют разрешение алиаса, загрузку конкретной версии и локальный fallback
+
+```text
+$ curl -s http://logp.localhost/health
+{"status":"ok","model_version":"logp-model-v3","app_version":"1.0","log_level":"INFO"}
+```
 
 ### 5. Проверка отката
 
-Для контролируемого отката алиас `champion` был перемещён с v3 на v1, после чего выполнен restart deployment. Новые pod загрузили v1, а `/health` вернул `logp-model-v1`. Измеренное время от переключения до готового rollout составило 13,445 секунды. Затем алиас возвращён на v3 и повторный rollout подтвердил `logp-model-v3`.
+Для контролируемого отката алиас `champion` был перемещён с v3 на v1, после чего выполнен restart deployment. Новые pod загрузили v1, а `/health` вернул `logp-model-v1`. Измеренное время от переключения до готового rollout составило 13,445 секунды. Затем алиас возвращён на v3 и повторный rollout подтвердил `logp-model-v3`
 
 Это разделяет выпуск модели и образа приложения: для отката модели не требуется собирать новый Docker-образ, достаточно вернуть алиас и перезапустить реплики.
 
@@ -86,9 +153,9 @@ Deploy:
 3. создаёт Kubernetes Secret из GitHub Secret DB_PASSWORD
 4. применяет PostgreSQL и манифесты сервиса
 5. ждёт rollout двух реплик
-6. проверяет `/health`, контракт `/v1/predict` и появление строки именно этого запроса в PostgreSQL.
+6. проверяет `/health`, контракт `/v1/predict` и появление строки именно этого запроса в PostgreSQL
 
-Запись лога выполняется через BackgroundTask, поэтому smoke использует ограниченный polling до 20 секунд, а не фиксированный `sleep`. Финальный run [`44935762441`](https://github.com/SuperStas22/mlpro/actions/runs/44935762441) завершил `tests`, `build`, `deploy` и smoke test успешно.
+Запись лога выполняется через BackgroundTask, поэтому smoke использует ограниченный polling до 20 секунд, а не фиксированный `sleep`
 
 ![Зелёный CI/CD ДЗ 3](docs/screens/hw3-ci-success.png)
 
@@ -102,25 +169,42 @@ Metrics Server установлен chart `metrics-server` 3.14.0 с `--kubelet-
 | 10 | 6 | 14 мс | 206m | 0% |
 | 20 | 6 | 800 мс | 477m | 1,09% POST |
 
-События `SuccessfulRescale` зафиксировали рост сначала до 4, затем до 6 реплик. После остановки нагрузки CPU упал до 2%, но возврат с 6 до 2 произошёл примерно через 5 минут 50 секунд из-за окна стабилизации scale-down. Пиковая память составила 218Mi; request увеличен с 256Mi до 320Mi, то есть до пика плюс примерно треть запаса. Полный протокол: [`docs/hpa-results.md`](docs/hpa-results.md).
+События `SuccessfulRescale` зафиксировали рост сначала до 4, затем до 6 реплик. После остановки нагрузки CPU упал до 2%, но возврат с 6 до 2 произошёл примерно через 5 минут 50 секунд из-за окна стабилизации scale-down. Пиковая память составила 218Mi; request увеличен с 256Mi до 320Mi, то есть до пика плюс примерно треть запаса. Полный протокол: [`docs/hpa-results.md`](docs/hpa-results.md)
+
+Контрольный повтор 20-user прогона 29.11 одновременно фиксировал HPA и `RESTARTS`:
+
+```text
+10:55:04  cpu: 368%/60%  replicas: 4
+logp-service-...-8v926   false  0  Running
+logp-service-...-mtcdt   false  0  Running
+10:55:19  cpu: 307%/60%  replicas: 6
+
+SuccessfulRescale  New size: 4; cpu resource utilization above target
+SuccessfulRescale  New size: 6; cpu resource utilization above target
+SuccessfulRescale  New size: 2; all metrics below target
+
+POST /v1/predict  5189 requests  0 failures  median 12 ms  p95 18 ms
+```
+
+До и после повтора у старых pod счётчики остались `0` и `2`, у четырёх новых pod — `0`: OOMKilled и CrashLoopBackOff не было. События `Startup probe ... connection refused` появились только до готовности новых процессов и не включали их в Service. После окна стабилизации HPA удалил четыре временных pod и вернулся к двум репликам. Старые 40 ответов 502 не воспроизвелись, поэтому по сохранённой ранее агрегированной статистике их точную причину доказать нельзя; повтор исключил версию о рестартах/OOM под нагрузкой.
 
 ### 8. Ответы на восемь вопросов
 
-1. `tests` и `build` не требуют доступа к домашней сети, поэтому выполняются на изолированных GitHub-hosted runner. Локальный kind находится за NAT и недоступен входящему соединению из GitHub; альтернативы — публичный API Kubernetes, VPN/tunnel или GitOps-агент внутри сети. Self-hosted runner выбран потому, что сам устанавливает исходящее соединение с GitHub и уже находится рядом с кластером.
+1. `tests` и `build` не требуют доступа к домашней сети, поэтому выполняются на изолированных GitHub-hosted runner. Локальный kind находится за NAT и недоступен входящему соединению из GitHub; альтернативы -- публичный API Kubernetes, VPN/tunnel или GitOps-агент внутри сети. Self-hosted runner выбран потому, что сам устанавливает исходящее соединение с GitHub и уже находится рядом с кластером.
 
-2. `--network kind` даёт runner DNS и сетевой путь до `logp-control-plane`; без него smoke и внутренний kubeconfig не достигнут узел. Docker socket нужен для `docker pull`, `kind load` и управления контейнером kind. `--group-add 0` добавляет процесс runner в группу сокета с GID 0; без этого Docker CLI получает `permission denied`.
+2. `--network kind` даёт runner DNS и сетевой путь до `logp-control-plane`; без него smoke и внутренний kubeconfig не достигнут узел. Docker socket нужен для `docker pull`, `kind load` и управления контейнером kind. `--group-add 0` добавляет процесс runner в группу сокета с GID 0, без этого Docker CLI получает `permission denied`
 
-3. Обычный `kubectl create secret` работает только один раз и на втором deploy завершается с `AlreadyExists`. `--dry-run=client -o yaml | kubectl apply -f -` формирует декларативный Secret и идемпотентно создаёт или обновляет его.
+3. Обычный `kubectl create secret` работает только один раз и на втором deploy завершается с `AlreadyExists`. `--dry-run=client -o yaml | kubectl apply -f -` формирует декларативный Secret и идемпотентно создаёт или обновляет его
 
-4. `challenger` — последняя проверяемая версия, а `champion` — версия, прошедшая гейт и используемая production-сервисом. Алиас позволяет переключить модель без изменения конфигурации и образа; номер версии пришлось бы менять при каждом выпуске. Откат алиаса меняет модель после restart pod, а `rollout undo` возвращает весь предыдущий шаблон Deployment и образ кода.
+4. `challenger` -- последняя проверяемая версия, а `champion` -- версия, прошедшая гейт и используемая production-сервисом. Алиас позволяет переключить модель без изменения конфигурации и образа, номер версии пришлось бы менять при каждом выпуске. Откат алиаса меняет модель после restart pod, а `rollout undo` возвращает весь предыдущий шаблон Deployment и образ кода
 
-5. Если `champion` ещё не существует, приложение упадёт при startup на запросе к Registry. В k9s будет `CrashLoopBackOff`, readiness останется false; CI остановится на `kubectl rollout status`, а `--previous`-лог покажет `Registered Model` или alias not found.
+5. Если `champion` ещё не существует, приложение упадёт при startup на запросе к Registry. В k9s будет `CrashLoopBackOff`, readiness останется false; CI остановится на `kubectl rollout status`, а `--previous`-лог покажет `Registered Model` или alias not found
 
-6. Браузер идёт на host port 80, проброшенный kind в node port 30080, затем в Traefik, по Ingress — в Service MLflow:5000 и pod MLflow:5000. `allowed-hosts` разрешает нужный Host header, а `cors-allowed-origins` разрешает браузерные запросы UI с `http://mlflow.localhost`. Проброс порта задаётся при создании node-контейнера kind; существующему контейнеру Docker нельзя добавить port mapping.
+6. Браузер идёт на host port 80, проброшенный kind в node port 30080, затем в Traefik, по Ingress -- в Service MLflow:5000 и pod MLflow:5000. `allowed-hosts` разрешает нужный Host header, а `cors-allowed-origins` разрешает браузерные запросы UI с `http://mlflow.localhost`. Проброс порта задаётся при создании node-контейнера kind; существующему контейнеру Docker нельзя добавить port mapping
 
-7. При 10 пользователях перед последним масштабированием было 5 реплик и 111% CPU при цели 60%: `ceil(5 × 111 / 60) = 10`, но `maxReplicas=6`, поэтому HPA выставил 6 — как и наблюдалось. Вверх контроллер реагировал за интервалы сбора метрик, вниз ждал около 5 минут 50 секунд из-за окна стабилизации, чтобы не дёргать реплики на коротких провалах.
+7. В повторном прогоне перед масштабированием было 4 реплики и 368% CPU при цели 60%: `ceil(4 × 368 / 60) = 25`, но `maxReplicas=6`, поэтому следующее событие выставило 6 реплик. Вверх контроллер реагировал за интервалы сбора метрик, вниз ждал около пяти минут из-за окна стабилизации, чтобы не дёргать реплики на коротких провалах
 
-8. Git хранит код, `.dvc`-указатель с MD5 и конфигурацию remote; DVC storage хранит байты CSV. Для версии модели N нужно открыть её run в MLflow, взять `data_md5`, найти Git-коммит с таким MD5 в `.csv.dvc`, checkout этого указателя и выполнить `dvc pull`/`dvc checkout`. Полученный файл проверяется тем же MD5, поэтому восстанавливаются именно обучающие данные версии N.
+8. Git хранит код, `.dvc`-указатель с MD5 и конфигурацию remote, DVC storage хранит байты CSV. Для версии модели N нужно открыть её run в MLflow, взять `data_md5`, найти Git-коммит с таким MD5 в `.csv.dvc`, checkout этого указателя и выполнить `dvc pull`/`dvc checkout`. Полученный файл проверяется тем же MD5, поэтому восстанавливаются именно обучающие данные версии N
 
 ### 9. Три обязательных красных прогона
 
@@ -130,15 +214,17 @@ Metrics Server установлен chart `metrics-server` 3.14.0 с `--kubelet-
 | Неверный `KIND_CLUSTER` | [`44932921787`](https://github.com/SuperStas22/mlpro/actions/runs/44932921787) | [`44933072957`](https://github.com/SuperStas22/mlpro/actions/runs/44933072957) |
 | Несовпадающий host Ingress | [`44934594896`](https://github.com/SuperStas22/mlpro/actions/runs/44934594896) | [`44934815516`](https://github.com/SuperStas22/mlpro/actions/runs/44934815516) |
 
-1. Для первой поломки `MODEL_ALIAS` был заменён на несуществующий `prod`. Поды падали при startup с ошибкой разрешения alias в MLflow, поэтому rollout не завершился; возврат `champion` восстановил deploy.
+1. Для первой поломки `MODEL_ALIAS` был заменён на несуществующий `prod`. Поды падали при startup, rollout завершился строками `error: timed out waiting for the condition` и `Process completed with exit code 1`. Точное исключение MLflow воспроизведено тем же запросом к Registry: `mlflow.exceptions.RestException: INVALID_PARAMETER_VALUE: Registered model alias prod not found.` Возврат `champion` восстановил deploy. Старый diagnostics выбрал предыдущий Ready pod через `kubectl logs deployment/...`, поэтому traceback нового CrashLoop-pod в run не попал; workflow исправлен и теперь обходит все pod по label.
 
-2. Для второй поломки `KIND_CLUSTER` был заменён на `logp-missing`. Job остановился на подключении runner к kind, потому что такого кластера нет; возврат имени `logp` исправил запуск.
+2. Для второй поломки `KIND_CLUSTER` был заменён на `logp-missing`. Шаг `Connect runner to kind` напечатал: `ERROR: could not locate any control plane nodes for cluster named 'logp-missing'. Use the --name option to select a different cluster`. Возврат имени `logp` исправил запуск.
 
-3. Для третьей поломки Ingress принимал `logp-broken.localhost`, а smoke обращался с host `logp.localhost`. Deploy прошёл, но smoke получил ответ не от нужного маршрута Traefik; одинаковый host в Ingress и smoke вернул зелёный прогон.
+3. Для третьей поломки Ingress принимал `logp-broken.localhost`, а smoke обращался с host `logp.localhost`. Deploy прошёл, но smoke получил от Traefik `curl: (22) The requested URL returned error: 404`; после 11 ограниченных попыток job завершился с exit code 1. Одинаковый host в Ingress и smoke вернул зелёный прогон.
 
 ### 10. Журнал проблем ДЗ 3
 
-1. Новая реплика попала в CrashLoopBackOff после первого CI deploy. В kubectl logs --previous приложение завершалось на db.init() с `password authentication failed for user postgres`. Workflow обновил logp-secrets, но существующий PostgreSQL был ранее инициализирован с другим паролем: смена Secret не меняет пароль внутри уже созданной БД. Сравнение SHA-256 без вывода значений подтвердило несовпадение. GitHub Secret DB_PASSWORD синхронизирован с паролем работающего PostgreSQL, после чего повторный main-run успешно заменил обе реплики. Старые pod оставались Ready, поэтому сервис во время диагностики отвечал.
+1. Новая реплика попала в CrashLoopBackOff после первого CI deploy. В kubectl logs --previous приложение завершалось на db.init() с `password authentication failed for user postgres`. Workflow обновил logp-secrets, но существующий PostgreSQL был ранее инициализирован с другим паролем: смена Secret не меняет пароль внутри уже созданной БД. Сравнение SHA-256 без вывода значений подтвердило несовпадение. GitHub Secret DB_PASSWORD синхронизирован с паролем работающего PostgreSQL, после чего повторный main-run успешно заменил обе реплики. Старые pod оставались Ready, поэтому сервис во время диагностики отвечал
+
+2. Первая Ingress-поломка [`44933311759`](https://github.com/SuperStas22/mlpro/actions/runs/44933311759) повторяла 404 с экспоненциальными паузами почти 10 минут и закончилась `The operation was canceled`; runner затем убил orphan-процессы `curl` и `tee`. В `ba8c77b` добавлены `--retry-delay 1 --retry-max-time 30`, поэтому повторная поломка [`44934594896`](https://github.com/SuperStas22/mlpro/actions/runs/44934594896) дала те же 404, но завершилась примерно за 10 секунд и сохранила диагностическое время job.
 
 
 ---

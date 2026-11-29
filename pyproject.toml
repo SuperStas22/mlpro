@@ -21,6 +21,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest",
+    "anyio==4.12.1",
     "httpx",
     "httpx2",
     "locust",

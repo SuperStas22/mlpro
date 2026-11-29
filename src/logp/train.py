@@ -4,7 +4,8 @@
     MLFLOW_TRACKING_URI=http://mlflow.localhost uv run python -m logp.train
 
 Каждая новая версия получает алиас ``challenger``. Алиас ``champion`` переносится
-на неё только при улучшении MAE не меньше чем на ``GATE_MIN_GAIN``.
+на неё только при улучшении MAE не меньше чем на ``GATE_MIN_GAIN``. Обе модели
+сравниваются на одном holdout текущего запуска.
 """
 
 import hashlib
@@ -32,9 +33,10 @@ DATA_PATH = Path(os.getenv("DATA_PATH", "data/logP-14000.csv"))
 MODEL_NAME = os.getenv("MODEL_NAME", "logp-model")
 EXPERIMENT = os.getenv("MLFLOW_EXPERIMENT", "logp-training")
 MAX_ITER = int(os.getenv("MAX_ITER", "300"))
-MIN_GAIN = float(os.getenv("GATE_MIN_GAIN", "0.01"))
+MIN_GAIN = float(os.getenv("GATE_MIN_GAIN", "0.015"))
 
-SEED = 42
+SPLIT_SEED = int(os.getenv("SPLIT_SEED", "42"))
+MODEL_SEED = 42
 THRESHOLD = 5.0
 SKOPS_TRUSTED = [
     "numpy.dtype",
@@ -82,7 +84,7 @@ def load_and_validate(path: Path) -> pd.DataFrame:
     return frame.drop_duplicates("SMILES").reset_index(drop=True)
 
 
-def build_pipeline(max_iter: int) -> Pipeline:
+def build_pipeline(max_iter: int, random_state: int = MODEL_SEED) -> Pipeline:
     """Построить тот же sklearn Pipeline, контракт которого использует API."""
     preprocessing = ColumnTransformer(
         [("numeric", SimpleImputer(strategy="median"), FEATURES)],
@@ -93,19 +95,24 @@ def build_pipeline(max_iter: int) -> Pipeline:
         max_leaf_nodes=31,
         l2_regularization=1.0,
         early_stopping=False,
-        random_state=SEED,
+        random_state=random_state,
     )
     return Pipeline([("preprocessing", preprocessing), ("model", model)])
 
 
-def champion_mae(client: MlflowClient) -> tuple[str | None, float | None]:
-    """Получить версию и holdout MAE текущего champion либо пару None."""
+def load_champion(client: MlflowClient) -> tuple[str | None, object | None]:
+    """Разрешить alias и загрузить зафиксированную версию текущего champion."""
     try:
         version = client.get_model_version_by_alias(MODEL_NAME, "champion")
     except MlflowException:
         return None, None
-    metric = client.get_run(version.run_id).data.metrics.get("mae")
-    return version.version, metric
+    model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{version.version}")
+    return version.version, model
+
+
+def gate_decision(candidate_mae: float, champion_mae: float | None, min_gain: float) -> bool:
+    """Проверить улучшение; обе MAE должны быть получены на одном holdout."""
+    return champion_mae is None or candidate_mae < champion_mae - min_gain
 
 
 def prediction_figure(actual: pd.Series, predicted: object):
@@ -128,7 +135,7 @@ def main() -> dict:
         frame[FEATURES],
         frame["logP"],
         test_size=0.2,
-        random_state=SEED,
+        random_state=SPLIT_SEED,
     )
 
     pipeline = build_pipeline(MAX_ITER).fit(x_train, y_train)
@@ -142,7 +149,10 @@ def main() -> dict:
 
     mlflow.set_experiment(EXPERIMENT)
     client = MlflowClient()
-    old_version, old_mae = champion_mae(client)
+    old_version, champion = load_champion(client)
+    champion_mae = None
+    if champion is not None:
+        champion_mae = float(mean_absolute_error(y_test, champion.predict(x_test)))
 
     with mlflow.start_run() as run:
         metadata = {
@@ -162,13 +172,18 @@ def main() -> dict:
                 "learning_rate": 0.1,
                 "max_leaf_nodes": 31,
                 "l2_regularization": 1.0,
-                "seed": SEED,
+                "seed": SPLIT_SEED,
+                "model_seed": MODEL_SEED,
                 "data": str(DATA_PATH),
                 "data_md5": data_md5,
                 "gate_min_gain": MIN_GAIN,
             }
         )
-        mlflow.log_metrics(metrics)
+        gate_metrics = dict(metrics)
+        if champion_mae is not None:
+            gate_metrics["champion_mae_same_holdout"] = champion_mae
+            gate_metrics["mae_gain_vs_champion"] = champion_mae - metrics["mae"]
+        mlflow.log_metrics(gate_metrics)
         mlflow.log_dict(metadata, "metadata.json")
 
         figure = prediction_figure(y_test, prediction)
@@ -183,7 +198,7 @@ def main() -> dict:
         )
         version = model_info.registered_model_version
 
-    promoted = old_mae is None or metrics["mae"] < old_mae - MIN_GAIN
+    promoted = gate_decision(metrics["mae"], champion_mae, MIN_GAIN)
     client.set_registered_model_alias(MODEL_NAME, "challenger", version)
     if promoted:
         client.set_registered_model_alias(MODEL_NAME, "champion", version)
@@ -191,6 +206,7 @@ def main() -> dict:
     # Решение гейта остаётся видимым в MLflow рядом с параметрами и метриками запуска.
     client.set_tag(run.info.run_id, "gate.promoted", str(promoted).lower())
     client.set_tag(run.info.run_id, "gate.champion_before", old_version or "none")
+    client.set_tag(run.info.run_id, "gate.holdout", f"current-data-split-seed-{SPLIT_SEED}")
 
     result = {
         "run_id": run.info.run_id,
@@ -198,7 +214,7 @@ def main() -> dict:
         "mae": round(metrics["mae"], 4),
         "data_md5": data_md5,
         "champion_before": old_version,
-        "champion_mae_before": old_mae,
+        "champion_mae_same_holdout": champion_mae,
         "min_gain": MIN_GAIN,
         "promoted": promoted,
     }
