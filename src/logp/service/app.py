@@ -7,6 +7,8 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from prometheus_client import Gauge, Histogram
+from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, Field, model_validator
 from starlette.background import BackgroundTask
 
@@ -15,6 +17,13 @@ from logp.config import settings
 from logp.model_store import load_model
 
 PREDICT_PATH = "/v1/predict"
+LATENCY_BUCKETS = (0.005, 0.01, 0.015, 0.02, 0.03, 0.05, 0.1, 0.25, 0.5, 1.0)
+MODEL_INFO = Gauge("logp_model_info", "Model loaded by this pod", ["version"])
+PREDICTION = Histogram(
+    "logp_prediction",
+    "Distribution of predicted logP values",
+    buckets=(-5, -2, 0, 1, 2, 3, 4, 5, 6, 8, 10, 15),
+)
 
 ## ибупрофен 
 EXAMPLE = {
@@ -97,6 +106,7 @@ class BatchPrediction(BaseModel):
 async def lifespan(app: FastAPI):
     # В Kubernetes это champion из MLflow, а в тестах — локальный joblib fallback.
     app.state.pipeline, app.state.meta, app.state.version = load_model()
+    MODEL_INFO.labels(app.state.version).set(1)
 
     db.init()
     yield
@@ -109,6 +119,7 @@ app = FastAPI(
     lifespan=lifespan,
     description="Предсказание logP по RDKit-дескрипторам, градиентный бустинг",
 )
+Instrumentator().instrument(app, latency_lowr_buckets=LATENCY_BUCKETS).expose(app)
 
 
 def predict_frame(rows: list[dict]) -> list[float]:
@@ -158,6 +169,7 @@ def predict(x: Features, bg: BackgroundTasks) -> Prediction:
     latency_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     bg.add_task(db.save_prediction, request_id, payload, logp, app.state.version, latency_ms, 200)
+    PREDICTION.observe(logp)
 
     return Prediction(
         logp=logp,

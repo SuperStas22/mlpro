@@ -1,0 +1,14 @@
+# Prometheus забирает /metrics каждые 15 секунд с обеих реплик сервиса.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: logp-service
+  namespace: default
+spec:
+  selector:
+    matchLabels:
+      app: logp
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

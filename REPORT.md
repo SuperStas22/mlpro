@@ -1,3 +1,174 @@
+# Отчёт по ДЗ 4: production MLOps-контур
+
+ДЗ 4 продолжает тот же `logp-service`: одна команда поднимает в kind сервис, MLflow, Airflow, RustFS S3, Prometheus, Grafana и Traefik. Данные проходят Pandera-контракт до обучения, а новая модель попадает в production только после MAE-гейта.
+
+## Чекпоинты ДЗ 4
+
+| Пунк | Доказательство |
+|---|---|
+| Платформа одной командой | [`platform/up.sh`](platform/up.sh), [`platform/s3.yaml`](platform/s3.yaml), [`platform/airflow.yaml`](platform/airflow.yaml) |
+| Метрики и dashboard | [`src/logp/service/app.py`](src/logp/service/app.py), [`ServiceMonitor`](k8s/monitoring/servicemonitor.yaml), [`dashboard.yaml`](k8s/monitoring/dashboard.yaml), [`scripts/traffic.py`](scripts/traffic.py) |
+| DVC в S3 | [`.dvc/config`](.dvc/config), [`data/logP-14000.csv.dvc`](data/logP-14000.csv.dvc), [`scripts/bootstrap_data.sh`](scripts/bootstrap_data.sh) |
+| Pandera и тесты | [`src/logp/data.py`](src/logp/data.py), [`tests/test_data.py`](tests/test_data.py) |
+| Airflow DAG | [`dags/logp_retrain.py`](dags/logp_retrain.py), [три сценария](#6-три-сценария-dag) |
+| CI/CD | [`.github/workflows/ci.yml`](.github/workflows/ci.yml); ссылка на первый зелёный run ДЗ 4 будет добавлена после push |
+| Воспроизводимость | [`Dockerfile`](Dockerfile), [Quickstart](README.md#quickstart-дз-4), [хранение](#2-где-хранится-состояние) |
+
+## 1. Архитектура
+
+```mermaid
+flowchart LR
+    User[User / traffic.py] -->|Host: logp.localhost| Traefik
+    Traefik --> API[logp-service x2]
+    API --> PG[(PostgreSQL)]
+    API --> MLflow[MLflow Registry]
+    Prom[Prometheus] -->|ServiceMonitor /metrics| API
+    Grafana --> Prom
+    Airflow --> Validate[validate pod]
+    Validate -->|DVC pull cluster| S3[(RustFS S3 / dvc)]
+    Validate --> Train[train pod]
+    Train --> MLflow
+    Train --> Gate{promoted?}
+    Gate -->|yes| Rollout[rollout deployment]
+    Gate -->|no| Skip[keep current champion]
+    CI[GitHub Actions runner] -->|deploy DAG + image variable| Airflow
+    CI -->|deploy manifests| API
+```
+
+`platform/up.sh` создаёт kind с host port 80, устанавливает Traefik и kube-prometheus-stack, применяет MLflow, Airflow и RustFS, ждёт rollout и идемпотентно создаёт S3 bucket `dvc`. Повторный запуск на уже поднятом кластере занял около двух минут; чистый замер с нуля нужно добавить после финальной репетиции.
+
+Проверенное состояние:
+
+```text
+$ kubectl -n mlops get pods
+airflow   1/1  Running
+mlflow    1/1  Running
+rustfs    1/1  Running
+
+$ kubectl get pods -l app=logp
+logp-service-...  1/1  Running
+logp-service-...  1/1  Running
+```
+
+## 2. Где хранится состояние
+
+| Сущность | Где лежит | Что есть в Git / образе |
+|---|---|---|
+| Код и манифесты | GitHub | полностью в Git |
+| Сырой CSV | RustFS bucket `dvc` | в Git только `.dvc`-указатель; в образе CSV нет |
+| DVC remote | `.dvc/config` | два безопасных endpoint; ключи только в `.dvc/config.local` и Secret |
+| MLflow runs, Registry, artifacts | PVC MLflow | в Git/образ не попадают |
+| S3 data objects | PVC RustFS | не попадают в Git/образ |
+| Airflow DAG | ConfigMap `airflow-dags` | источник `dags/logp_retrain.py` в Git, CI обновляет ConfigMap |
+| Образ обучения/сервиса | GHCR + kind | код, lock, DVC config и pointer; без CSV и секретов |
+
+Remote `laptop` обращается к `s3.localhost`, а `cluster` — к `rustfs.mlops:9000`. Оба адресуют один bucket и одни и те же DVC-объекты. `core.no_scm=true` позволяет DVC работать в pod без `.git`.
+
+## 3. Pandera-контракт
+
+Модуль `logp.data` отделён от train. Строчная схема проверяет типы, диапазоны 14 признаков, уникальность `SMILES`, категорию `halogen_group` и связанные ограничения. Схема всей выгрузки дополнительно требует 13–16 тыс. строк и медиану `logP` в 1.5–2.5.
+
+При ошибке validation-run получает tag `valid=false`, artifact `failure_cases.csv` и exit code 1. При успехе пишутся `data_md5`, число строк и tag `valid=true`. Четыре теста покрывают валидные данные, отрицательную массу, неизвестную категорию и неполную выгрузку.
+
+```text
+$ uv run pytest tests/test_data.py -q
+....                                                                     [100%]
+4 passed
+
+$ uv run python -m logp.data
+{"valid": true, "data_md5": "281ffae6e4e238e181d19c49b8410db1", "clean_rows": 14139}
+```
+
+## 4. Метрики и Grafana
+
+Instrumentator публикует HTTP request count и latency с бакетами 5, 10, 15, 20, 30, 50, 100, 250, 500 ms и 1 s. Свои метрики:
+
+- `logp_model_info{version=...}` — gauge фактически загруженной версии;
+- `logp_prediction` — histogram распределения предсказаний.
+
+ServiceMonitor собирает `/metrics` каждые 15 секунд. Dashboard ConfigMap имеет label `grafana_dashboard: "1"` и панели version, replicas/restarts, RPS, p50/p95, histogram и mean logP. Трафик идёт через Ingress, а не port-forward.
+
+```text
+$ uv run python scripts/traffic.py --requests 50 --bad-rate 0.15
+sent=50 ok=43 validation_errors=7 other_errors=0
+
+Prometheus targets for logp-service: 2 up
+sum(logp_prediction_count): 48
+Grafana dashboard: /d/logp-service/logp-service
+```
+
+Deployment сохраняет readiness/startup probes и `preStop: sleep 5`, чтобы старая реплика успела выйти из endpoints перед остановкой. CI smoke проверяет не просто `/metrics`, а gauge с версией `logp-model-v...`.
+
+## 5. Airflow DAG
+
+`logp_retrain` имеет цепочку:
+
+```text
+validate (pod) -> train (pod) -> promoted (short circuit) -> rollout
+```
+
+Оба pod используют SHA-образ, записанный CI в Airflow Variable `logp_image`, и сначала выполняют `dvc pull -r cluster`. S3 keys попадают из Secret как environment variables. `CronTriggerTimetable("0 3 * * *", timezone="Europe/Moscow")` запускает DAG в 03:00 по Москве; `start_date` не задан и `catchup=False`.
+
+`train` возвращает JSON через XCom. Если `promoted=false`, short circuit пропускает rollout. Если `true`, Airflow service account через ограниченный RBAC меняет restart annotation только Deployment `logp-service`.
+
+## 6. Три сценария DAG
+
+| Сценарий | validate | train | promoted | rollout | Результат |
+|---|---|---|---|---|---|
+| Валидные данные, `max_iter=20` | success | success | success (`false`) | skipped | v6, MAE 0.7369; champion остался v3 |
+| Валидные данные, `max_iter=1000` | success | success | success (`true`) | success | v7, MAE 0.4099; alias и rollout обновлены |
+| Испорченные данные, `MolWt=-1` | failed | upstream_failed | upstream_failed | upstream_failed | MLflow tag `valid=false`, artifact `failure_cases.csv` |
+
+После третьего сценария рабочий DVC object был восстановлен, так что текущий `.dvc`-указатель снова совпадает с MD5 `281ffae6e4e238e181d19c49b8410db1`. Для истории двух DVC-версий нужны два Git-коммита от владельца репозитория: сначала испорченный pointer, затем откат к валидному. Эти коммиты агент не создаёт.
+
+Финальный контроль 05.12.2026: run `manual__2026-12-05T08:51:04.507593+00:00` с `max_iter=20` завершился `success` за 24 секунды, а `/health` остался на `logp-model-v7`. Это подтверждает ветку «кандидат не прошёл гейт — production не меняется».
+
+## 7. CI/CD
+
+Jobs сохраняют цепочку `tests -> build -> deploy`. На pull request публикация и deploy не выполняются. Deploy на `[self-hosted, kind]`:
+
+1. загружает SHA-образ в kind;
+2. применяет базу, сервис и monitoring manifests;
+3. обновляет DAG ConfigMap и перезапускает Airflow, чтобы новый файл был точно смонтирован;
+4. записывает SHA-образ в Airflow Variable `logp_image`;
+5. делает smoke через Ingress, проверяет Postgres и `logp_model_info`.
+
+Первый зелёный run с этими изменениями появится только после пользовательского commit/push; до этого в отчёте сознательно нет выдуманного run ID.
+
+## 8. Ответы на восемь вопросов ДЗ 4
+
+1. **Как восстановить модель N?** В Registry версия N ведёт к MLflow run, где лежат `data_md5`, параметры, метрики, model artifact и `training_image`. SHA в теге образа восстанавливает код и `uv.lock`, а `data_md5` — Git-коммит с нужным `.dvc`-указателем; после checkout данные восстанавливаются через `dvc pull`.
+
+2. **Почему CSV не в образе?** Данные меняются отдельно от кода; их включение делает образ тяжёлым и связывает две версии в один release. В образе есть только DVC config и pointer, поэтом pod получает точные байты из S3 перед работой.
+
+3. **Какие правила бинарные, а какие пороговые?** Типы, unique `SMILES`, категории и строчные границы дают однозначный pass/fail для каждой строки. Объём 13–16 тыс. и медиана 1.5–2.5 — пороги всей выгрузки; они ловят неполную выгрузку и смену шкалы, но слишком узкие пороги давали бы ложные падения.
+
+4. **Pandera или Pydantic?** Pydantic подходит для одного API-запроса и даёт хороший 422. Pandera валидирует DataFrame целиком, умеет lazy-сбор всех `failure_cases` и правила распределения, поэтому она подходит для batch validation.
+
+5. **Зачем обучение в отдельном pod?** Каждый запуск получает чистую среду, SHA-образ, изолированные ресурсы и удаляется после завершения. Модель не теряется с pod: она записана в MLflow artifacts/Registry, а production загружает alias `champion`.
+
+6. **Какие метрики нужны?** От инфраструктуры — replicas, pod restarts, CPU/memory; от сервиса — RPS, error rate, p50/p95; от модели — version, count/histogram/mean predictions. `request_id`, SMILES и другие высококардинальные значения нельзя помещать в labels Prometheus.
+
+7. **Как идёт rolling update?** Новый pod загружает champion и попадает в Service только после readiness. Старый pod при SIGTERM ждёт 5 секунд в `preStop`; без этого он может закрыть уже принятый запрос и дать 502.
+
+8. **Самый вероятный отказ?** Для этого стенда вероятнее всего ошибка DVC object/credentials: validate pod упадёт на `dvc pull`, а текущий сервис останется на старом champion. Первым шагом нужно проверить task log, Secret и наличие MD5-объекта в bucket, затем восстановить object/ключи и перезапустить DAG.
+
+## 9. Журнал проблем ДЗ 4
+
+| Симптом | Причина | Исправление |
+|---|---|---|
+| Airflow `CreateContainerConfigError`: ConfigMap `airflow-dags` not found | Deployment применялся до первого CI, а ConfigMap ещё не было | `up.sh` создаёт placeholder ConfigMap до Airflow; CI заменяет его DAG-файлом |
+| Training pod: `Permission denied` при записи `.dvc/tmp`/`data` | Каталоги из build stage принадлежали root, а runtime идёт от `app` | Dockerfile создаёт каталоги и передаёт их `app:app` |
+| Training pod: uv не мог создать cache | Runtime наследовал root cache path | В final image задан `UV_CACHE_DIR=/tmp/uv-cache`, куда non-root может писать |
+| Новый DAG не появлялся сразу после обновления ConfigMap | subPath mount обновляется только при пересоздании pod | CI делает rollout restart Airflow и ждёт его готовность |
+| Плановый run: `VARIABLE_NOT_FOUND: Variable logp_image not found` | Локальный Airflow был поднят до первого CI deploy и не знал SHA-образ | CI уже ставит `logp_image="$IMAGE"`; для локальной проверки переменная задана на `logp-service:hw4-dev`, следующий run зелёный |
+
+## 10. Учтённые замечания прошлых ДЗ
+
+Из ДЗ 1/2 сохранены тесты связанных дескрипторов, проверки записей 422/500 и polling журна вместо фиксированного sleep. Из замечаний к ДЗ 3 гейт переведён на общий holdout, `MIN_GAIN=0.015` измерен на пяти split seeds, а в отчёт добавлены сырые DVC/HPA/лог-выводы.
+
+---
+
 ## Отчёт по ДЗ 3: DVC, MLflow и Model Registry
 
 ### Чекпоинты

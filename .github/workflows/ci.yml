@@ -110,6 +110,17 @@ jobs:
           kubectl set image deployment/logp-service api="$IMAGE"
           kubectl rollout status deployment/logp-service --timeout=180s
 
+      - name: Deploy monitoring and Airflow DAG
+        run: |
+          kubectl apply -f k8s/monitoring/
+          kubectl -n mlops create configmap airflow-dags --from-file=dags/ \
+            --dry-run=client -o yaml | kubectl apply -f -
+          # Новый pod гарантированно увидит актуальную версию projected ConfigMap.
+          kubectl -n mlops rollout restart deployment/airflow
+          kubectl -n mlops rollout status deployment/airflow --timeout=180s
+          kubectl -n mlops exec deployment/airflow -- \
+            airflow variables set logp_image "$IMAGE"
+
       - name: Smoke test
         run: |
           # Runner находится в сети kind: обращаемся к NodePort Traefik с нужным Host.
@@ -139,6 +150,10 @@ jobs:
             sleep 1
           done
           test "$LOG_FOUND" -eq 1
+
+          # Проверяем gauge версии: счётчик запросов может быть нулевым сразу после rollout.
+          curl --fail --silent --show-error -H "$HOST" "$URL/metrics" | \
+            grep -Eq '^logp_model_info\{version="logp-model-v[0-9]+"\} 1(\.0)?$'
       - name: Diagnostics
         if: failure()
         run: |

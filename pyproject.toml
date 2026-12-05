@@ -16,6 +16,10 @@ dependencies = [
     "mlflow==3.16.1",
     "matplotlib>=3.11.2",
     "skops>=0.16.0",
+    "prometheus-client>=0.21",
+    "prometheus-fastapi-instrumentator>=8",
+    "pandera>=0.33.1",
+    "dvc[s3]>=3.67.1",
 ]
 
 [dependency-groups]
@@ -27,7 +31,6 @@ dev = [
     "locust",
     "ruff",
     "ipykernel",
-    "dvc>=3.67.1",
 ]
 
 [build-system]

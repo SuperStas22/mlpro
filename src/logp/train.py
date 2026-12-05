@@ -8,7 +8,6 @@
 сравниваются на одном holdout текущего запуска.
 """
 
-import hashlib
 import json
 import os
 import platform
@@ -29,7 +28,9 @@ from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_err
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 
-DATA_PATH = Path(os.getenv("DATA_PATH", "data/logP-14000.csv"))
+from logp.data import FEATURES, RAW_PATH, file_md5, load_clean
+
+DATA_PATH = RAW_PATH
 MODEL_NAME = os.getenv("MODEL_NAME", "logp-model")
 EXPERIMENT = os.getenv("MLFLOW_EXPERIMENT", "logp-training")
 MAX_ITER = int(os.getenv("MAX_ITER", "300"))
@@ -45,43 +46,9 @@ SKOPS_TRUSTED = [
     "sklearn.ensemble._hist_gradient_boosting.predictor.TreePredictor",
 ]
 
-FEATURES = [
-    "MolWt",
-    "HeavyAtomCount",
-    "NumHeteroatoms",
-    "fr_halogen",
-    "NumHDonors",
-    "NumHAcceptors",
-    "TPSA",
-    "MolMR",
-    "NumRotatableBonds",
-    "RingCount",
-    "NumAromaticRings",
-    "FractionCSP3",
-    "MaxPartialCharge",
-    "MinPartialCharge",
-]
-
-
-def file_md5(path: Path) -> str:
-    """Вернуть MD5 содержимого — тот же идентификатор версии, который хранит DVC."""
-    return hashlib.md5(path.read_bytes()).hexdigest()
-
-
 def load_and_validate(path: Path) -> pd.DataFrame:
-    """Загрузить датасет и проверить минимальный контракт обучения."""
-    frame = pd.read_csv(path).rename(columns={"Kow": "logP"})
-    required = set(FEATURES + ["SMILES", "logP"])
-    missing = required - set(frame.columns)
-    if missing:
-        raise ValueError(f"в данных нет колонок: {sorted(missing)}")
-    if len(frame) < 1000:
-        raise ValueError(f"слишком мало строк: {len(frame)}")
-    if frame["logP"].isna().any():
-        raise ValueError("target logP содержит пропуски")
-
-    # Одна молекула не должна одновременно оказаться и в train, и в holdout.
-    return frame.drop_duplicates("SMILES").reset_index(drop=True)
+    """Загрузить очищенный слой и проверить полный Pandera-контракт."""
+    return load_clean(path)
 
 
 def build_pipeline(max_iter: int, random_state: int = MODEL_SEED) -> Pipeline:
@@ -177,6 +144,7 @@ def main() -> dict:
                 "data": str(DATA_PATH),
                 "data_md5": data_md5,
                 "gate_min_gain": MIN_GAIN,
+                "training_image": os.getenv("TRAINING_IMAGE", "local"),
             }
         )
         gate_metrics = dict(metrics)
@@ -219,6 +187,10 @@ def main() -> dict:
         "promoted": promoted,
     }
     print(json.dumps(result, ensure_ascii=False))
+    # KubernetesPodOperator читает XCom только из этого файла, а не из stdout.
+    xcom = Path("/airflow/xcom")
+    if xcom.is_dir():
+        (xcom / "return.json").write_text(json.dumps(result))
     return result
 
 

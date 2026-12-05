@@ -1,0 +1,70 @@
+# Grafana sidecar подхватывает ConfigMap по метке grafana_dashboard=1.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logp-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  logp.json: |
+    {
+      "uid": "logp-service",
+      "title": "logP service",
+      "refresh": "10s",
+      "time": {"from": "now-30m", "to": "now"},
+      "schemaVersion": 39,
+      "panels": [
+        {
+          "id": 1, "type": "stat", "title": "Версия модели в pod",
+          "gridPos": {"x": 0, "y": 0, "w": 8, "h": 5},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "options": {"textMode": "value_and_name", "reduceOptions": {"calcs": ["lastNotNull"]}},
+          "targets": [{"refId": "A", "expr": "count by (version) (logp_model_info)", "legendFormat": "{{version}}", "instant": true}]
+        },
+        {
+          "id": 2, "type": "stat", "title": "Запросов predict за 5 минут",
+          "gridPos": {"x": 8, "y": 0, "w": 8, "h": 5},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}},
+          "targets": [{"refId": "A", "expr": "sum(increase(http_requests_total{handler=\"/v1/predict\"}[5m]))"}]
+        },
+        {
+          "id": 3, "type": "stat", "title": "Рестарты контейнеров",
+          "gridPos": {"x": 16, "y": 0, "w": 8, "h": 5},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "options": {"reduceOptions": {"calcs": ["lastNotNull"]}},
+          "targets": [{"refId": "A", "expr": "sum(kube_pod_container_status_restarts_total{namespace=\"default\", container=\"api\"})"}]
+        },
+        {
+          "id": 4, "type": "timeseries", "title": "Запросы в секунду",
+          "gridPos": {"x": 0, "y": 5, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {"defaults": {"unit": "reqps"}},
+          "targets": [{"refId": "A", "expr": "sum by (handler, status) (rate(http_requests_total{handler!=\"/metrics\"}[1m]))", "legendFormat": "{{handler}} {{status}}"}]
+        },
+        {
+          "id": 5, "type": "timeseries", "title": "Задержка /v1/predict",
+          "gridPos": {"x": 12, "y": 5, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {"defaults": {"unit": "s"}},
+          "targets": [
+            {"refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{handler=\"/v1/predict\"}[1m])))", "legendFormat": "p50"},
+            {"refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{handler=\"/v1/predict\"}[1m])))", "legendFormat": "p95"}
+          ]
+        },
+        {
+          "id": 6, "type": "bargauge", "title": "Распределение предсказанного logP за 15 минут",
+          "gridPos": {"x": 0, "y": 13, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "options": {"orientation": "vertical", "displayMode": "basic", "reduceOptions": {"calcs": ["lastNotNull"]}},
+          "targets": [{"refId": "A", "expr": "sum by (le) (increase(logp_prediction_bucket[15m]))", "legendFormat": "≤ {{le}}"}]
+        },
+        {
+          "id": 7, "type": "timeseries", "title": "Среднее предсказанное logP",
+          "gridPos": {"x": 12, "y": 13, "w": 12, "h": 8},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [{"refId": "A", "expr": "sum(rate(logp_prediction_sum[5m])) / sum(rate(logp_prediction_count[5m]))", "legendFormat": "mean logP"}]
+        }
+      ]
+    }

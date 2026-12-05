@@ -1,15 +1,66 @@
-**logp-service**  
-   
-   
-   Сервис предсказывает липофильность молекулы, logP (октанол/вода), по 14 RDKit-дескрипторам.  
-    задания со звездачками смотреть не нужно, я сам не понял, как они работают, тяжко без их наличия на семинаре  
+# logp-service
 
-    Модель: градиентный бустинг `HistGradientBoostingRegressor` из scikit-learn, обучен на \~14 тыс. молекул из моего проекта logP-Prediction.  
+Сервис предсказывает липофильность молекулы `logP` по 14 молекулярным дескрипторам. Модель — `HistGradientBoostingRegressor`; данные версионируются DVC, эксперименты и версии модели — MLflow, переобучение запускается Airflow, а сервис и инфраструктура работают в локальном kind-кластере.
 
-    Ноутбук обучения:   
-    `notebooks/train.ipynb`,  
+Полный разбор ДЗ 3 и ДЗ 4 находится в [`REPORT.md`](REPORT.md). Ноутбук исходного обучения — [`notebooks/train.ipynb`](notebooks/train.ipynb).
 
-    отчёт по ДЗ: `README.md`, report - не нужно, там мне пытались объяснить как делать задания со звездочкой, но я не доконца пока что разобрался.  
+## Quickstart ДЗ 4
+
+Нужны Docker, `uv`, `kind`, `kubectl`, Helm и `curl`. Команда `platform/up.sh` идемпотентна: повторный запуск обновляет платформу, не удаляя кластер.
+
+```bash
+git clone https://github.com/SuperStas22/mlpro.git
+cd mlpro
+uv sync --frozen
+uv run pytest
+bash platform/up.sh
+```
+
+Датасет не хранится в Git или Docker-образе. Скрипт восстанавливает закреплённую версию, проверяет MD5 и создаёт файл из DVC-указателя. Учётные данные RustFS записываются только в игнорируемый `.dvc/config.local`:
+
+```bash
+uv run dvc remote modify --local laptop access_key_id dvcadmin
+uv run dvc remote modify --local laptop secret_access_key dvc-secret-123
+bash scripts/bootstrap_data.sh
+uv run dvc push -r laptop
+```
+
+Первый `champion` создаётся двумя командами. Валидация должна завершиться до обучения:
+
+```bash
+MLFLOW_TRACKING_URI=http://mlflow.localhost uv run python -m logp.data
+MLFLOW_TRACKING_URI=http://mlflow.localhost uv run python -m logp.train
+```
+
+Для CI в GitHub нужно создать secret `DB_PASSWORD`, затем зарегистрировать self-hosted runner в **Settings → Actions → Runners** и добавить ему label `kind`. Runner должен видеть Docker socket и сеть `kind`; токен регистрации берётся только со страницы GitHub и в репозиторий не записывается. После этого workflow `CI` можно запустить вручную или обычным push в `main`.
+
+Проверка платформы:
+
+```bash
+curl -s http://logp.localhost/health
+curl -s -X POST http://logp.localhost/v1/predict \
+  -H 'Content-Type: application/json' -d @good.json
+kubectl get pods,ingress -A
+```
+
+| Компонент | Адрес | Доступ |
+|---|---|---|
+| logp-service | <http://logp.localhost> | без авторизации |
+| MLflow | <http://mlflow.localhost> | без авторизации |
+| Airflow | <http://airflow.localhost> | без авторизации в локальном стенде |
+| Grafana | <http://grafana.localhost> | `admin` / `admin` |
+| RustFS S3 API | <http://s3.localhost> | локальные DVC credentials |
+| RustFS Console | <http://s3-console.localhost/rustfs/console/index.html> | `dvcadmin` / `dvc-secret-123` |
+
+Ручное переобучение запускается в Airflow UI DAG `logp_retrain` либо из терминала:
+
+```bash
+kubectl -n mlops exec deployment/airflow -- airflow dags unpause logp_retrain
+kubectl -n mlops exec deployment/airflow -- \
+  airflow dags trigger logp_retrain --conf '{"max_iter":500}'
+```
+
+Если гейт продвинул новую модель в `champion`, задача `rollout` перезапускает `logp-service`. Если улучшения нет, rollout помечается `skipped`, а текущая production-модель продолжает работать.
 
 ### Чекпоинты ДЗ 1
 

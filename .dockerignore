@@ -5,7 +5,6 @@ __pycache__/
 .ruff_cache/
 .ipynb_checkpoints/
 .env
-data/
 docs/
 notebooks/
 k8s/
@@ -13,3 +12,6 @@ tests/
 scripts/
 locustfile.py
 *.csv
+.dvc/cache/
+.dvc/tmp/
+.dvc/config.local
