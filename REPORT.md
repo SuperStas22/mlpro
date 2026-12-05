@@ -4,14 +4,14 @@
 
 ## Чекпоинты ДЗ 4
 
-| Пунк | Доказательство |
+| Пункт | Доказательство |
 |---|---|
 | Платформа одной командой | [`platform/up.sh`](platform/up.sh), [`platform/s3.yaml`](platform/s3.yaml), [`platform/airflow.yaml`](platform/airflow.yaml) |
 | Метрики и dashboard | [`src/logp/service/app.py`](src/logp/service/app.py), [`ServiceMonitor`](k8s/monitoring/servicemonitor.yaml), [`dashboard.yaml`](k8s/monitoring/dashboard.yaml), [`scripts/traffic.py`](scripts/traffic.py) |
 | DVC в S3 | [`.dvc/config`](.dvc/config), [`data/logP-14000.csv.dvc`](data/logP-14000.csv.dvc), [`scripts/bootstrap_data.sh`](scripts/bootstrap_data.sh) |
 | Pandera и тесты | [`src/logp/data.py`](src/logp/data.py), [`tests/test_data.py`](tests/test_data.py) |
 | Airflow DAG | [`dags/logp_retrain.py`](dags/logp_retrain.py), [три сценария](#6-три-сценария-dag) |
-| CI/CD | [`.github/workflows/ci.yml`](.github/workflows/ci.yml); ссылка на первый зелёный run ДЗ 4 будет добавлена после push |
+| CI/CD | [`.github/workflows/ci.yml`](.github/workflows/ci.yml); [зелёный run `47527232089`](https://github.com/SuperStas22/mlpro/actions/runs/47527232089) |
 | Воспроизводимость | [`Dockerfile`](Dockerfile), [Quickstart](README.md#quickstart-дз-4), [хранение](#2-где-хранится-состояние) |
 
 ## 1. Архитектура
@@ -133,7 +133,7 @@ Jobs сохраняют цепочку `tests -> build -> deploy`. На pull req
 4. записывает SHA-образ в Airflow Variable `logp_image`;
 5. делает smoke через Ingress, проверяет Postgres и `logp_model_info`.
 
-Первый зелёный run с этими изменениями появится только после пользовательского commit/push; до этого в отчёте сознательно нет выдуманного run ID.
+[Run `47527232089`](https://github.com/SuperStas22/mlpro/actions/runs/47527232089) полностью зелёный: `tests` — 37 секунд, `build` — 2 минуты 12 секунд, `deploy` — 1 минута 31 секунда. Deploy выполнился на `logp-kind-runner` и прошёл шаги загрузки SHA-образа в kind, применения manifests, обновления Airflow DAG и smoke-теста.
 
 ## 8. Ответы на восемь вопросов ДЗ 4
 
@@ -162,6 +162,7 @@ Jobs сохраняют цепочку `tests -> build -> deploy`. На pull req
 | Training pod: uv не мог создать cache | Runtime наследовал root cache path | В final image задан `UV_CACHE_DIR=/tmp/uv-cache`, куда non-root может писать |
 | Новый DAG не появлялся сразу после обновления ConfigMap | subPath mount обновляется только при пересоздании pod | CI делает rollout restart Airflow и ждёт его готовность |
 | Плановый run: `VARIABLE_NOT_FOUND: Variable logp_image not found` | Локальный Airflow был поднят до первого CI deploy и не знал SHA-образ | CI уже ставит `logp_image="$IMAGE"`; для локальной проверки переменная задана на `logp-service:hw4-dev`, следующий run зелёный |
+| CI deploy долго оставался в очереди | `logp-kind-runner` был offline: контейнер потерял локальную конфигурацию и пытался повторно использовать истёкший registration token | Runner перерегистрирован без публикации токена; конфигурация вынесена в Docker volume, включено повторное использование, после чего deploy `47527232089` прошёл за 1:31 |
 
 ## 10. Учтённые замечания прошлых ДЗ
 
