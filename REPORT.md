@@ -119,7 +119,7 @@ validate (pod) -> train (pod) -> promoted (short circuit) -> rollout
 | Валидные данные, `max_iter=1000` | success | success | success (`true`) | success | v7, MAE 0.4099; alias и rollout обновлены |
 | Испорченные данные, `MolWt=-1` | failed | upstream_failed | upstream_failed | upstream_failed | MLflow tag `valid=false`, artifact `failure_cases.csv` |
 
-После третьего сценария рабочий DVC object был восстановлен, так что текущий `.dvc`-указатель снова совпадает с MD5 `281ffae6e4e238e181d19c49b8410db1`. Для истории двух DVC-версий нужны два Git-коммита от владельца репозитория: сначала испорченный pointer, затем откат к валидному. Эти коммиты агент не создаёт.
+После третьего сценария рабочий DVC object был восстановлен, так что текущий `.dvc`-указатель снова совпадает с MD5 `281ffae6e4e238e181d19c49b8410db1`. История обеих версий сохранена отдельно: commit [`a162f6e`](https://github.com/SuperStas22/mlpro/commit/a162f6e) указывает на проверенный испорченный object `5daea6…`, а следующий commit [`b2cd401`](https://github.com/SuperStas22/mlpro/commit/b2cd401) возвращает валидный object `281ffae…`. Оба объекта загружены в DVC remote; итоговый `main` содержит валидную версию.
 
 Финальный контроль 05.12.2026: run `manual__2026-12-05T08:51:04.507593+00:00` с `max_iter=20` завершился `success` за 24 секунды, а `/health` остался на `logp-model-v7`. Это подтверждает ветку «кандидат не прошёл гейт — production не меняется».
 
